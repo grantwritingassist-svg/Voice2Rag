@@ -1,0 +1,71 @@
+name: Deploy Infra and API
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./api
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/voice2rag:latest
+
+      - name: Write parameters file
+        run: |
+          python3 -c "
+          import json
+          params = {
+            '\$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#',
+            'contentVersion': '1.0.0.0',
+            'parameters': {
+              'baseName': {'value': 'ragvoice'},
+              'image': {'value': 'ghcr.io/${{ github.repository_owner }}/voice2rag:latest'},
+              'location': {'value': 'eastus2'}
+            }
+          }
+          with open('infra/main.parameters.json', 'w') as f:
+            json.dump(params, f, indent=2)
+          "
+          echo "=== Verifying parameters file ==="
+          cat infra/main.parameters.json
+
+      - name: Deploy infra
+        uses: azure/bicep-deploy@v2
+        with:
+          type: deployment
+          operation: create
+          name: ragvoice-deploy
+          scope: resourceGroup
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          resource-group-name: ragvoice-eastus
+          template-file: infra/main.bicep
+          parameters-file: infra/main.parameters.json
